@@ -111,6 +111,71 @@ test('a rejected restoration keeps Print requested and preserves its counter and
  assert.deepEqual(f.outcomes,['failed']);f.unchanged();assert(f.h.byId('approved-retry-print'));assert.equal(f.printCalls(),1);f.h.unmount();
 });
 
+function deferred(){let resolve,reject;const promise=new Promise((ok,no)=>{resolve=ok;reject=no;});return {promise,resolve,reject};}
+async function nativePrintPreview({onPrint}={}){
+ const pending=deferred(),received=[];let artifact;
+ const h=mountComponent('GuestReadyPreview',{
+  photo:JPEG,poses:[],sessionShots:1,cfg:{type:'other',title:'Native print test',defaultTemplate:'ivory'},
+  printing:false,printPackage:{includedPrints:10},printsUsed:2,
+  onPrint(value){received.push(value);return onPrint?onPrint(value):{method:'photo-share',completion:pending.promise};},
+  onPrintOutcome:()=>true
+ },{
+  '../lib/event-config.mjs':eventConfig,
+  '../lib/keepsake-export.mjs':{...exportsLibrary,makeKeepsakeExport:async input=>{
+   artifact={key:exportsLibrary.exportKey(input),dataUrl:JPEG,blob:{},file:{name:'approved-photo.jpg'},printPdf:{file:{name:'approved-photo-print.pdf'}}};return artifact;
+  }},
+  '../lib/print-package.mjs':printPackage,'../lib/guest-design.mjs':guestDesign,'../lib/guest-finish-theme.mjs':guestTheme,
+  './StaffAccessGate':defaultModule(StaffAccessGate),'./StudioDialog':defaultModule(StudioDialog),'./DeliveryPanel':defaultModule(DeliveryPanel)
+ });
+ await h.timers();
+ return {h,pending,received,artifact:()=>artifact,jpeg:()=>h.byId('approved-finished-jpeg').props.src};
+}
+
+test('Print hands off the exact prepared JPEG/PDF artifact and guards another tap and Done while native options are open',async()=>{
+ const f=await nativePrintPreview(),tap=f.h.byId('approved-print').props.onClick;
+ tap();f.h.render();tap();f.h.render();
+ assert.equal(f.received.length,1);assert.strictEqual(f.received[0],f.artifact());
+ assert.equal(f.h.byId('approved-print').props.disabled,true);
+ assert.equal(f.h.byId('approved-done').props.disabled,true);
+ assert.equal(f.h.byId('approved-digital-copy').props.disabled,true);
+ assert.equal(f.jpeg(),JPEG);
+ f.pending.resolve();await f.h.settle();
+ assert.equal(f.h.byId('approved-print').props.disabled,true,'a completed handoff remains a print request');
+ assert(!f.h.byId('approved-done').props.disabled);assert(f.h.byId('approved-retry-print'));f.h.unmount();
+});
+
+test('a canceled native handoff with restored credit re-enables Print and preserves the finished photo',async()=>{
+ const f=await nativePrintPreview();f.h.click('approved-print');
+ f.pending.reject(Object.assign(new Error('Share canceled'),{name:'AbortError',printCreditRestored:true}));await f.h.settle();
+ assert.equal(f.h.byId('approved-print').props.disabled,false);
+ assert(!f.h.byId('approved-done').props.disabled);assert(!f.h.byId('approved-retry-print'));
+ assert.equal(f.received.length,1);assert.equal(f.jpeg(),JPEG);f.h.unmount();
+});
+
+test('an unsuccessful credit restoration retains Print requested and directs retry through staff access',async()=>{
+ const f=await nativePrintPreview();f.h.click('approved-print');
+ f.pending.reject(Object.assign(new Error('Print credit needs staff review'),{printCreditRestored:false}));await f.h.settle();
+ assert.equal(f.h.byId('approved-print').props.disabled,true);assert(f.h.byId('approved-retry-print'));
+ f.h.click('approved-retry-print');assert(f.h.find(node=>node.type===StaffAccessGate));
+ assert.equal(f.received.length,1);assert.equal(f.jpeg(),JPEG);f.h.unmount();
+});
+
+test('a synchronous blocked-popup error with restored credit permits a new handoff without a pending request',async()=>{
+ const f=await nativePrintPreview({onPrint(){throw Object.assign(new Error('Allow pop-ups for the print photo'),{code:'PHOTO_PRINT_POPUP_BLOCKED',printCreditRestored:true});}});
+ f.h.click('approved-print');
+ assert.equal(f.h.byId('approved-print').props.disabled,false);assert(!f.h.byId('approved-retry-print'));
+ assert(!f.h.byId('approved-done').props.disabled);assert.equal(f.jpeg(),JPEG);
+ f.h.click('approved-print');assert.equal(f.received.length,2);f.h.unmount();
+});
+
+test('a synchronous failed handoff with unresolved credit remains locked for staff review',async()=>{
+ const f=await nativePrintPreview({onPrint(){throw Object.assign(new Error('Print credit needs staff review'),{printCreditRestored:false,printRequestId:'unresolved-request'});}});
+ const tap=f.h.byId('approved-print').props.onClick;tap();f.h.render();
+ assert.equal(f.h.byId('approved-print').props.disabled,true);assert(f.h.byId('approved-retry-print'));
+ f.h.click('approved-retry-print');assert(f.h.find(node=>node.type===StaffAccessGate));
+ assert.equal(f.received.length,1);assert.equal(f.jpeg(),JPEG);f.h.unmount();
+});
+
 function response(data,ok=true){return {ok,json:async()=>data};}
 async function staffGate({required=true,post=async()=>response({error:'Incorrect PIN.'},false)}={}){
  let confirmed=0,closed=0,posts=0,remembered=0;

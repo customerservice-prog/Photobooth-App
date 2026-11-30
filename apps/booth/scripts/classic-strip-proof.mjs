@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import {octoberPreset,EVENT_KEYS} from '../app/lib/event-workspace.mjs';
 import {BOOTH_RELEASE} from '../app/lib/booth-launch.mjs';
 import {assertFinishedGuest} from './assert-finished-guest.mjs';
+import {installNativePhotoPrintMock,assertNativePhotoPrint} from './native-photo-print-fixture.mjs';
 const base=process.env.STRIP_BASE_URL||'http://127.0.0.1:3000',out='strip-proof',results=[];
 await mkdir(out,{recursive:true});
 const archiveSource=await readFile(new URL('../app/lib/event-photo-archive.mjs',import.meta.url),'utf8');
@@ -17,13 +18,13 @@ for(const [engine,api] of engines){
  async function open({demo=true,failArchive=false}={}){
   if(context)await context.close();
   context=await browser.newContext({viewport:{width:1024,height:768},hasTouch:true,isMobile:true,reducedMotion:'reduce',acceptDownloads:true});
+  await installNativePhotoPrintMock(context);
   const cfg=octoberPreset();cfg.guestMode='approved';cfg.defaultTemplate='champagne';cfg.details={...cfg.details,primaryColor:'#164c6b',secondaryColor:'#d8a35b'};
   cfg.preparation={colorsConfirmed:true,checks:{details:true,design:true,camera:true,printer:true,digital:true}};
   await context.addInitScript(({cfg,keys,failArchive})=>{
    localStorage.setItem(keys.config,JSON.stringify(cfg));localStorage.setItem(keys.liveUsage,'17');localStorage.setItem(keys.demoUsage,'4');
-   window.__draws=[];window.__prints=0;
+   window.__draws=[];
    if(failArchive){const put=IDBObjectStore.prototype.put;let failed=false;IDBObjectStore.prototype.put=function(value,...args){if(!failed&&value?.keepsake instanceof ArrayBuffer){failed=true;this.transaction.abort();return;}return put.call(this,value,...args);};}
-   window.print=()=>{window.__prints++;setTimeout(()=>window.dispatchEvent(new Event('afterprint')),20);};
    const real=CanvasRenderingContext2D.prototype.drawImage;
    CanvasRenderingContext2D.prototype.drawImage=function(source,...args){if(source instanceof HTMLVideoElement)window.__draws.push(performance.now());return real.call(this,source,...args);};
    Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{
@@ -85,17 +86,17 @@ for(const [engine,api] of engines){
   await page.keyboard.press('Escape');
   pass('digital-copy-download-matches-the-approved-finished-JPEG-and-preserves-the-print-allowance');
   await page.getByTestId('approved-print').click();
-  assert.equal(await page.evaluate(()=>window.__prints),1);
+  await assertNativePhotoPrint(page,1,file);
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.demoUsage),'4');
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'17');
   await page.waitForFunction(()=>document.querySelector('[data-testid="approved-print"]')?.textContent?.includes('Print requested'));
-  pass('demo wireless print opens once and never spends paid event allowance');
+  pass('demo hands off the approved JPEG once and never spends paid event allowance');
   await page.route('**/api/staff/unlock',route=>route.fulfill({json:{required:false}}));
   await page.getByTestId('approved-retry-print').click();await page.getByRole('dialog',{name:'Staff print retry',exact:true}).waitFor();
   await page.getByTestId('staff-confirm').click();await page.getByTestId('approved-confirm-no-print').click();
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.demoUsage),'4');
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'17');
-  await page.getByTestId('approved-print').click();assert.equal(await page.evaluate(()=>window.__prints),2);
+  await page.getByTestId('approved-print').click();await assertNativePhotoPrint(page,2,file);
   await page.waitForFunction(()=>!document.querySelector('[data-testid="approved-retry-print"]')?.disabled);
   pass('staff-confirmed-demo-retry-works-with-security-off-and-preserves-paid-event-allowance',{physicalPrinterUsed:false});
   await page.getByTestId('approved-done').click();
@@ -119,6 +120,7 @@ for(const [engine,api] of engines){
   assert(await page.getByTestId('approved-done').isEnabled());
   pass('archive-write-failure-keeps-the-photo-until-retry-succeeds');
   await page.getByTestId('approved-print').click();
+  await assertNativePhotoPrint(page,1);
   await page.getByTestId('approved-retry-print').waitFor();
   await page.waitForFunction(()=>!document.querySelector('[data-testid="approved-retry-print"]').disabled);
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'18');
@@ -143,7 +145,7 @@ for(const [engine,api] of engines){
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'17');
   assert(await page.getByTestId('approved-print').isEnabled());
   await page.getByTestId('approved-print').click();
-  assert.equal(await page.evaluate(()=>window.__prints),2);
+  await assertNativePhotoPrint(page,2,pendingPhoto);
   assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'18');
   pass('only-staff-confirmed-canceled-or-unprinted-request-restores-one-print-before-retry',{physicalPrinterUsed:false});
   assert.deepEqual(page.__errors,[]);

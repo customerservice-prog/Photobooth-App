@@ -4,16 +4,16 @@ import {chromium,webkit} from 'playwright';
 import {octoberPreset,EVENT_KEYS,PREP_CHECKS} from '../app/lib/event-workspace.mjs';
 import {assertFinishedGuest} from './assert-finished-guest.mjs';
 import {assertApprovedStripPreview} from './assert-approved-strips.mjs';
+import {installNativePhotoPrintMock,assertNativePhotoPrint} from './native-photo-print-fixture.mjs';
 const base=process.env.WELCOME_BASE_URL||'http://127.0.0.1:3000';
 const out='welcome-proof';await mkdir(out,{recursive:true});
 const archiveSource=await readFile(new URL('../app/lib/event-photo-archive.mjs',import.meta.url),'utf8');
 const cfg={title:'October 10 Photo Booth Party',subtitle:'Your Photo Booth Preview',date:'October 10, 2026',type:'other',setupComplete:true,defaultTemplate:'champagne',photoFit:'fit',details:{eventName:'October 10 Photo Booth Party',subtitle:'4–8 PM',primaryColor:'#24352f',secondaryColor:'#d8c49b'},printPackage:{includedPrints:108,addOnPrints:108,shotsPerSession:4,copiesPerSession:1,digitalEnabled:true,printingEnabled:true}};
 const results=[];
 for(let n=0;n<60;n++){try{const r=await fetch(base);if(r.ok)break;}catch{}if(n===59)throw new Error('Server did not become ready');await new Promise(r=>setTimeout(r,1000));}
-async function setup(context){await context.addInitScript(config=>{
+async function setup(context){await installNativePhotoPrintMock(context);await context.addInitScript(config=>{
  if(!localStorage.getItem('friendly-booth-event-v1'))localStorage.setItem('friendly-booth-event-v1',JSON.stringify(config));
  if(!localStorage.getItem('friendly-booth-print-usage-v1'))localStorage.setItem('friendly-booth-print-usage-v1','7');
- window.print=()=>{window.__proofPrintCalls=(window.__proofPrintCalls||0)+1;window.dispatchEvent(new Event('afterprint'));};
  window.__proofRecordingCalls=0;window.MediaRecorder=class{constructor(){window.__proofRecordingCalls++;throw new Error('Motion recording must never be called in a photo-only booth');}};
 },cfg);}
 async function settleWelcome(page){
@@ -37,8 +37,9 @@ async function layout(page,name,w,h){
 }
 async function approvedWelcome(browser,engine){
  const context=await browser.newContext({viewport:{width:1024,height:768},reducedMotion:'reduce'});
+ await installNativePhotoPrintMock(context,{forbidShare:true});
  const config={...octoberPreset(),guestMode:'approved',preparation:{colorsConfirmed:true,checks:Object.fromEntries(Object.keys(PREP_CHECKS).map(key=>[key,true]))}};
- await context.addInitScript(({config,keys})=>{if(!localStorage.getItem(keys.config))localStorage.setItem(keys.config,JSON.stringify(config));if(!localStorage.getItem(keys.liveUsage))localStorage.setItem(keys.liveUsage,'19');window.print=()=>{throw new Error('Welcome preview must not print');};},{config,keys:EVENT_KEYS});
+ await context.addInitScript(({config,keys})=>{if(!localStorage.getItem(keys.config))localStorage.setItem(keys.config,JSON.stringify(config));if(!localStorage.getItem(keys.liveUsage))localStorage.setItem(keys.liveUsage,'19');},{config,keys:EVENT_KEYS});
  const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
  try{
   for(const [type,template]of [['other','champagne'],['graduation','grad-gala']]){
@@ -61,6 +62,7 @@ async function approvedWelcome(browser,engine){
    assert(await page.getByTestId('welcome-staff-tools').isVisible());
    assert.equal(await page.evaluate(key=>localStorage.getItem(key),EVENT_KEYS.liveUsage),'19');
    await page.screenshot({path:`${out}/${engine}-approved-${type}-choices.png`});
+   await assertNativePhotoPrint(page,0);
    results.push({test:engine+'-approved-'+type+'-actual-matching-layout-choices',passed:true});
   }
   assert.deepEqual(errors,[]);
@@ -191,7 +193,7 @@ try{
   if(engine==='chromium'){
    await page.getByTestId('welcome-four-photo').click();await page.getByTestId('welcome-start-session').click();await assertFinishedGuest(page,4);assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'7');assert.equal(await page.evaluate(()=>window.__proofRecordingCalls),0);const savedCapture=await page.evaluate(async source=>{const api=new Function(source.replace(/\bexport /g,'')+'\nreturn {listCaptures};')();const records=await api.listCaptures('legacy');return {count:records.length,poses:records[0].poses.length,keepsake:records[0].keepsake.size};},archiveSource);assert.deepEqual({count:savedCapture.count,poses:savedCapture.poses},{count:1,poses:4});assert(savedCapture.keepsake>0);results.push({test:'chromium-legacy-four-photo-session-has-one-finished-preview-and-only-print-send-done',passed:true});
    await page.getByTestId('approved-digital-copy').click();await page.getByRole('dialog',{name:'Send your photo.',exact:true}).waitFor();assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'7');await page.keyboard.press('Escape');
-   await page.getByTestId('approved-print').click();assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'8');assert.equal(await page.evaluate(()=>window.__proofPrintCalls),1);assert(await page.getByTestId('approved-print').isDisabled());
+   await page.getByTestId('approved-print').click();assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'8');await assertNativePhotoPrint(page,1);assert(await page.getByTestId('approved-print').isDisabled());
    const printedPhoto=await page.getByTestId('approved-finished-jpeg').getAttribute('src');
    await page.route('**/api/staff/unlock',route=>route.fulfill({json:{required:false}}));
    await page.getByTestId('approved-retry-print').click();await page.getByRole('dialog',{name:'Staff print retry',exact:true}).waitFor();
@@ -204,7 +206,7 @@ try{
    await page.getByTestId('approved-retry-print').click();await page.getByTestId('staff-confirm').click();await page.getByTestId('approved-confirm-no-print').click();
    assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'7');assert(await page.getByTestId('approved-print').isEnabled());
    await page.unroute('**/api/staff/unlock');
-   await page.getByTestId('approved-print').click();assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'8');assert.equal(await page.evaluate(()=>window.__proofPrintCalls),2);await page.screenshot({path:`${out}/chromium-photo-preview.png`,fullPage:true});results.push({test:'chromium-simplified-send-and-staff-confirmed-canceled-print-retry',passed:true,physicalPrinterUsed:false});
+   await page.getByTestId('approved-print').click();assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'8');await assertNativePhotoPrint(page,2,printedPhoto);await page.screenshot({path:`${out}/chromium-photo-preview.png`,fullPage:true});results.push({test:'chromium-simplified-send-and-staff-confirmed-canceled-print-retry',passed:true,physicalPrinterUsed:false});
    await page.getByRole('button',{name:/^Done/}).click();await page.waitForSelector('.bwWelcome[data-capture-mode="photo"]',{timeout:10000});await assertPhotoOnly(page);assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'8');results.push({test:'chromium-next-guest-photo-only-usage-preserved',passed:true});
    await settleWelcome(page);await page.getByTestId('welcome-quick-photo').click();assert.equal(await page.getByTestId('welcome-large-proof').getAttribute('data-selected-photos'),'1');await page.getByTestId('welcome-start-session').click();await assertFinishedGuest(page,1);assert.equal(await page.evaluate(()=>window.__proofRecordingCalls),0);assert.equal(await page.evaluate(()=>localStorage.getItem('friendly-booth-print-usage-v1')),'8');results.push({test:'chromium-legacy-one-photo-session-loads-the-same-preselected-design-without-adjustments',passed:true});await page.getByTestId('approved-done').click();await page.getByTestId('welcome-four-photo').waitFor({timeout:10000});
    await open(page);await page.evaluate(()=>localStorage.setItem('friendly-booth-print-usage-v1','216'));await open(page);assert((await page.locator('.bwChoiceNote').textContent()).includes('Digital photos'));results.push({test:'print-exhaustion-keeps-digital-available',passed:true});

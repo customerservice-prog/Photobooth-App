@@ -27,7 +27,22 @@ export default function PhotoPreview({photo,poses=[],sessionShots,cfg,filter,fil
  async function share(){if(guard.current||busy||!prepared)return;guard.current=true;setNativeBusy(true);setStatus('');try{await sharePrepared(prepared,cfg.title);setStatus('Sharing finished. Check the receiving device to confirm the photo arrived.');}catch(e){setStatus(e.name==='AbortError'?'Sharing cancelled. Your keepsake is still here.':e.message||'Try Download Keepsake instead.');}finally{guard.current=false;setNativeBusy(false);}}
  function download(){if(!prepared||busy)return;try{downloadPrepared(prepared);setStatus('Download requested. Look in Files or Downloads for your finished keepsake.');}catch(e){setStatus(e.message);}}
  function confirmPrint(outcome){const ok=onPrintOutcome?.(outcome);if(ok===false)return;if(outcome==='printed'){setPrinted(true);setStatus('Print confirmed.');}else{setStatus('Print did not come out. Your photo is saved here; tap Print again to retry.');}setPanel(null);}
- function printOne(){if(printGuard.current||busy||!printAllowed||!prepared)return;printGuard.current=true;try{const result=onPrint?.();if(result!==false){setStatus(result==='demo'?'AirPrint requested. Select SELPHY CP1500 and 4×6 paper; confirm a physical sheet before finishing. No event allowance used.':'AirPrint requested. Select SELPHY CP1500 and 4×6 paper. Staff must confirm the physical sheet printed.');setPanel('wireless');}}finally{printGuard.current=false;}}
+ function printOne(){
+  if(printGuard.current||busy||!printAllowed||!prepared)return;printGuard.current=true;
+  try{
+   const result=onPrint?.(prepared);
+   if(result===false||result==null){printGuard.current=false;return;}
+   setStatus(result.method==='photo-share'?'Choose Print in the sharing options, then Canon SELPHY and Postcard / 4×6 paper. Use borderless if offered.':'Your 4×6 print file opened in a new tab. Use its Print button, select Canon SELPHY and Postcard / 4×6 paper, then return here.');
+   setPanel('wireless');
+   if(result.completion){
+    setNativeBusy(true);
+    result.completion.catch(failure=>{
+     if(failure.printCreditRestored){setPanel(null);setStatus(failure.name==='AbortError'?'Printing canceled. No print was used. Tap Print to try again.':'Printing did not open. No print was used. Try again or save the photo.');}
+     else setStatus(failure.message||'Ask staff to review this print request.');
+    }).finally(()=>{printGuard.current=false;setNativeBusy(false);});
+   }else printGuard.current=false;
+  }catch(failure){if(failure.printCreditRestored===false)setPanel('wireless');setStatus(failure.message||'Printing could not open.');printGuard.current=false;}
+ }
  function edit(){if(!busy&&!printed){setPanel(null);onEdit(true);}}
  function save(next){const result=onCommitEvent(next);if(result!==false){onTemplate(next.defaultTemplate||template);setFit(next.photoFit==='fit'?'fit':'fill');setLayout(singleSession?'card':initialPrintLayout(next.printLayouts,poses,poseTotal));setStripMode('single');}return result;}
  function select(id){if(!busy&&!printed){onTemplate(id);setStatus('');}}

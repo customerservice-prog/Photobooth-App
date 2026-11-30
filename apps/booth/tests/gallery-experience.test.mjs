@@ -23,5 +23,6 @@ test('no invisible staff hotspot can intercept guest controls, and staff entry i
  assert(gate.includes('node.showModal()'));
  assert(gate.includes('onConfirm'));
 });
-test('print dialog closure releases busy state without claiming paper success',()=>{const s=file('page.js');assert(s.includes("addEventListener('afterprint',release)"));assert(!s.includes('Printed successfully'));});
+// Native share completion/cancellation and busy state are exercised through
+// the actual guest handlers in guest-print-retry.test.mjs.
 test('modal supports native focus management and cancel',()=>{const s=file('components/StudioDialog.js');assert(s.includes('element.showModal()'));assert(s.includes('previous?.focus?.()'));assert(s.includes('onCancel='));});

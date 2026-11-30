@@ -24,6 +24,7 @@ if(process.env.FPR_LAYOUT_LIVE_PROXY==='1'){
 }
 const out='fpr-layout-proof',results=[];await mkdir(out,{recursive:true});
 const exportSource=await readFile(new URL('../app/lib/keepsake-export.mjs',import.meta.url),'utf8');
+const photoPrintSource=await readFile(new URL('../app/lib/photo-print.mjs',import.meta.url),'utf8');
 const archiveSource=await readFile(new URL('../app/lib/event-photo-archive.mjs',import.meta.url),'utf8');
 const engines=process.env.FPR_LAYOUT_CHROMIUM_ONLY==='1'?[['chromium',chromium]]:[['chromium',chromium],['webkit',webkit]];
 const presetType={graduation:'graduation',wedding:'wedding',birthday:'birthday',quince:'other',corporate:'corporate'};
@@ -60,11 +61,19 @@ async function openingGeometry(svg,count,label){
 // Run the actual production SVG-to-JPEG exporter in the browser using the SVG
 // already rendered by PrintCard. This also exercises WebKit's image loading.
 async function exportSvg(page,svg,source,layout){
- return page.evaluate(async({svg,source,layout})=>{
-  const api=new Function('renderKeepsake',source.replace(/^import .*;\n/,'').replace(/\bexport /g,'')+'\nreturn {makeKeepsakeExport};')(()=>svg);
+ const files=await page.evaluate(async({svg,source,printSource,layout})=>{
+  const printApi=new Function(printSource.replace(/\bexport /g,'')+'\nreturn {preparePhotoPrint};')();
+  const api=new Function('renderKeepsake','preparePhotoPrint',source.replace(/^[ \t]*import[ \t]+[\s\S]*?;[ \t]*(?:\r?\n|$)/gm,'').replace(/\bexport /g,'')+'\nreturn {makeKeepsakeExport};')(()=>svg,printApi.preparePhotoPrint);
   const artifact=await api.makeKeepsakeExport({photo:'data:image/jpeg;base64,/9j/2Q==',layout,cfg:{title:'Layout proof'}});
-  return Array.from(new Uint8Array(await artifact.blob.arrayBuffer()));
- },{svg,source,layout});
+  return {jpeg:Array.from(new Uint8Array(await artifact.blob.arrayBuffer())),pdf:Array.from(new Uint8Array(await artifact.printPdf.blob.arrayBuffer()))};
+ },{svg,source,printSource:photoPrintSource,layout});
+ const jpeg=Buffer.from(files.jpeg),pdf=Buffer.from(files.pdf),text=pdf.toString('latin1');
+ assert.match(text,/^%PDF-1\.7\n/);assert.match(text,/\/MediaBox \[0 0 288 432\]/,'prepared print file is a true 4×6 page');
+ assert.equal((text.match(/\/Type \/Page\b/g)||[]).length,1,'print file contains exactly one page');
+ const image=/4 0 obj\n[\s\S]*?\/Length (\d+) >>\nstream\n/.exec(text);assert(image,'print PDF contains the completed JPEG');
+ const start=image.index+image[0].length;assert.equal(Number(image[1]),jpeg.length);assert.deepEqual(pdf.subarray(start,start+jpeg.length),jpeg,'print PDF preserves the exact full-resolution artwork');
+ assert.match(text.slice(start+jpeg.length),/stream\nq\n288 0 0 432 0 0 cm\n\/Photo Do\nQ\nendstream/,'print file maps the artwork edge to edge without webpage headers or footers');
+ return files.jpeg;
 }
 
 async function openFixture(browser,preset){
