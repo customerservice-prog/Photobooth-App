@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {chromium,webkit} from 'playwright';
 import {EVENT_KEYS,PREP_CHECKS,octoberPreset,portableSettings} from '../app/lib/event-workspace.mjs';
 import {assertFinishedGuest} from './assert-finished-guest.mjs';
+import {installNativePhotoPrintMock,assertNativePhotoPrint} from './native-photo-print-fixture.mjs';
 const base=process.env.WELCOME_BASE_URL||'http://127.0.0.1:3000',out='welcome-proof';
 await mkdir(out,{recursive:true});
 const archiveSource=await readFile(new URL('../app/lib/event-photo-archive.mjs',import.meta.url),'utf8');
@@ -16,7 +17,8 @@ try{
  for(const [engine,api] of engines){
   browser=await api.launch({headless:true,...(engine==='chromium'?{args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']}: {})});
   const context=await browser.newContext({viewport:{width:1366,height:768},acceptDownloads:true,reducedMotion:'reduce',...(engine==='chromium'?{permissions:['camera']}: {})});
-  await context.addInitScript(keys=>{if(localStorage.getItem(keys.liveUsage)===null)localStorage.setItem(keys.liveUsage,'17');if(localStorage.getItem(keys.demoUsage)===null)localStorage.setItem(keys.demoUsage,'2');window.__printCalls=0;window.print=()=>{window.__printCalls++;window.dispatchEvent(new Event('afterprint'));};},EVENT_KEYS);
+  await installNativePhotoPrintMock(context);
+  await context.addInitScript(keys=>{if(localStorage.getItem(keys.liveUsage)===null)localStorage.setItem(keys.liveUsage,'17');if(localStorage.getItem(keys.demoUsage)===null)localStorage.setItem(keys.demoUsage,'2');},EVENT_KEYS);
   page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+'/event-prep',{waitUntil:'networkidle'});await page.getByLabel('Event title',{exact:true}).waitFor();
   assert.equal(await page.getByLabel('Event title',{exact:true}).inputValue(),'October 10 Photo Booth Party');assert.equal(await page.getByLabel('Name to show on photos (optional)',{exact:true}).inputValue(),'');await tab('Event check');assert(await page.getByRole('button',{name:'Launch actual event',exact:true}).isDisabled());await tab('Design');pass(engine+'-draft-does-not-invent-customer-or-readiness');
@@ -52,11 +54,11 @@ try{
    assert.equal(await page.getByTestId('layout-strip').count(),0,'approved design is fixed before the event');
    await page.waitForFunction(()=>document.querySelector('[data-testid="approved-gallery-status"]')?.textContent?.includes('Your photo is saved'),null,{timeout:25000});
    await page.getByTestId('approved-print').click();
-   assert.equal(await page.evaluate(()=>window.__printCalls),1);
+   await assertNativePhotoPrint(page,1);
    assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'17');
    assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.demoUsage),'2');
    await page.waitForFunction(()=>document.querySelector('[data-testid="approved-print"]')?.textContent?.includes('Print requested'));
-   pass('chromium-demo-opens-AirPrint-without-consuming-customer-allowance-or-offering-guest-designs');
+   pass('chromium-demo-hands-off-exact-JPEG-without-consuming-customer-allowance-or-offering-guest-designs');
    await page.getByRole('button',{name:/^Done/}).click();await page.waitForSelector('.bwWelcome[data-capture-mode="photo"]',{timeout:10000});
    await page.goto(base+'/oct10-demo',{waitUntil:'networkidle'});await page.waitForURL('**/?event=oct10-2026&demo=1');await page.getByTestId('welcome-four-photo').waitFor();assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.liveUsage),'17');assert.equal(await page.evaluate(k=>localStorage.getItem(k),EVENT_KEYS.demoUsage),'2');assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).details.primaryColor,EVENT_KEYS.config),'#334455');pass('chromium-original-demo-link-preserves-edits-and-counters');
    await page.goto(base+'/event-prep',{waitUntil:'networkidle'});await tab('Backups');const zipWait=page.waitForEvent('download');await page.getByRole('button',{name:'Download demo photos',exact:true}).click();const d=await zipWait,b=await readFile(await d.path());inspectZip(b,1);await writeFile(`${out}/demo-export-verified.zip`,b);pass('chromium-all-four-poses-and-finished-keepsake-export-as-valid-zip');

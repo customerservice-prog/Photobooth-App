@@ -8,7 +8,8 @@ const sections=[
   {id:'printer',title:'Printer stuck / not printing',steps:[
     'Keep the guest’s finished photo open. Check that the Canon SELPHY is on, has the correct paper and ink, and shows no error.',
     'Confirm the iPad and Canon have a reachable Wi‑Fi connection for AirPrint. Ask staff before changing the event’s Wi‑Fi.',
-    'Tap Print once. In the iPad print options, select Canon SELPHY, 4 × 6 paper and one copy.',
+    'Tap the booth’s Print button once. On iPad, choose Print in the photo’s sharing options, then Canon SELPHY, Postcard / 4 × 6 paper and one copy. Use borderless if offered.',
+    'If Print is missing from the sharing options, use Send → Save photo. Open the saved photo in Photos or Files and choose Share → Print. On a computer, the booth opens a 4 × 6 PDF; print that file from its toolbar.',
     'If printing was canceled or no sheet came out, tap Retry print. Staff must authorize access and check the printer before choosing No sheet printed · restore print. Then tap Print again.',
     'If a sheet already printed or a job is still running, choose Keep this print request. Opening or closing print options does not prove that paper printed.',
     'For a stalled job or paper error, read the Canon’s message and have staff check the print queue. Keep the front and rear paper path clear; do not pull moving paper or force a cartridge.',
@@ -52,7 +53,8 @@ const sections=[
   ]},
   {id:'print-quality',title:'Print looks wrong, dark, cropped, or rotated',steps:[
     'Check the finished preview first. If the photo or event design looks wrong there, ask staff to fix it before printing.',
-    'In the iPad print options, select Canon SELPHY, 4 × 6 paper and one copy. Available printer settings depend on the iPad and Canon.',
+    'Use the booth’s Print button to print the finished photo file. A URL, date, or Page 1 of 1 below the artwork means a webpage was printed. Update the booth, then use its Print button again.',
+    'Select Canon SELPHY, Postcard / 4 × 6 paper, one page per sheet and one copy. Choose borderless or Fill paper if offered. Two strips are already combined on one sheet. Available printer settings depend on the iPad and Canon.',
     'Open Staff tools → Canon wireless printing and choose 1 Photo or 4 Photos for the saved event design. Print one sample sheet after changing paper, ink, Wi‑Fi or printer settings.',
     'Check the actual sheet: every photo is visible, the event name is correct, and colors and edges look right.',
     'Resume guest printing only after the corrected sample finishes. The app cannot verify physical print quality or whether a sheet came out.'

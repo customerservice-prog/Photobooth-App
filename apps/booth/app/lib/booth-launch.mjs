@@ -1,7 +1,7 @@
 // Keep the installed app identity stable. Navigation never clears or migrates
 // photos, settings, counters, or any other browser storage.
-export const BOOTH_RELEASE='2026.10.11.3';
-export const BOOTH_RELEASE_LABEL='Four poses · two matching strips · one 4×6 sheet';
+export const BOOTH_RELEASE='2026.11.30.1';
+export const BOOTH_RELEASE_LABEL='Full-sheet photo printing · no webpage footer';
 const ENTRIES=Object.freeze({
   demo:'/?event=oct10-2026&demo=1',
   preparation:'/event-prep',

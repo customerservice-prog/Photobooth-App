@@ -21,8 +21,9 @@ import {assertFullSheetPresetArtwork,assertMatchingStripJPEG,assertUploadedArtwo
 import {assertApprovedStripWindows} from './assert-approved-strips.mjs';
 
 // This exercises the real, PIN-protected page and actual browser JPEG exporter.
-// Every event, archive and staff cookie is an isolated local fixture. The print
-// dialog is stubbed: this script never contacts a real printer or customer.
+// Every event, archive and staff cookie is an isolated local fixture. The iPad
+// photo-file handoff is captured locally: no printer, share target or customer
+// is contacted, and this cannot confirm a physical sheet printed.
 const upstream=(process.env.EVENT_PRINT_REHEARSAL_URL||'http://127.0.0.1:3000').replace(/\/$/,'');
 assert(new URL(upstream).protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(new URL(upstream).hostname),'Printer rehearsal fixtures require a local HTTP server');
 const tlsPort=Number(process.env.EVENT_PRINT_REHEARSAL_TLS_PORT||3418),base='https://127.0.0.1:'+tlsPort,origin=base;
@@ -40,6 +41,7 @@ const proxy=createHttpsServer({key:await readFile(keyFile),cert:await readFile(c
 });
 await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(tlsPort,'127.0.0.1',resolve);});
 const exportSource=await readFile(new URL('../app/lib/keepsake-export.mjs',import.meta.url),'utf8');
+const photoPrintSource=await readFile(new URL('../app/lib/photo-print.mjs',import.meta.url),'utf8');
 const archiveSource=await readFile(new URL('../app/lib/event-photo-archive.mjs',import.meta.url),'utf8');
 const eventId='approved-print-rehearsal-fixture',otherId='approved-print-untouched-fixture';
 const scope=workspace('?booth_event='+eventId),other=workspace('?booth_event='+otherId);
@@ -76,9 +78,18 @@ async function seededPage(browser,test){
   return route.continue();
  });
  await context.addInitScript(()=>{
-  window.__rehearsalPrints=0;window.__rehearsalShares=0;window.__rehearsalCameras=0;
-  window.print=()=>{window.__rehearsalPrints++;window.dispatchEvent(new Event('afterprint'));};
-  Object.defineProperty(navigator,'share',{configurable:true,value:()=>{window.__rehearsalShares++;throw new Error('Rehearsal must not send customer messages');}});
+  window.__rehearsalDocumentId=crypto.randomUUID();window.__rehearsalPrints=0;window.__rehearsalShares=0;window.__rehearsalCameras=0;window.__rehearsalSharedFiles=[];
+  window.print=()=>{window.__rehearsalPrints++;throw new Error('Photo printing must not print an HTML webpage');};
+  Object.defineProperty(navigator,'platform',{configurable:true,value:'MacIntel'});
+  Object.defineProperty(navigator,'userAgent',{configurable:true,value:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/605.1.15'});
+  Object.defineProperty(navigator,'maxTouchPoints',{configurable:true,value:5});
+  Object.defineProperty(navigator,'canShare',{configurable:true,value:data=>Array.isArray(data?.files)&&data.files.length===1&&data.files[0] instanceof File&&data.files[0].type==='image/jpeg'});
+  Object.defineProperty(navigator,'share',{configurable:true,value:data=>{
+   window.__rehearsalShares++;
+   if(Object.keys(data).length!==1||!navigator.canShare(data))throw new Error('Rehearsal may only hand off one prepared JPEG photo');
+   const file=data.files[0];
+   return file.arrayBuffer().then(bytes=>{window.__rehearsalSharedFiles.push({name:file.name,type:file.type,bytes:Array.from(new Uint8Array(bytes))});});
+  }});
   Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{window.__rehearsalCameras++;throw new Error('Printer rehearsal must not open the camera');}}});
  });
  const page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',error=>errors.push(error.message));
@@ -114,11 +125,20 @@ async function examplePoses(page,family,matchingStrips){
  },{family,matchingStrips});
 }
 async function actualExport(page,svg,count){
- return Buffer.from(await page.evaluate(async({svg,source,count})=>{
-  const api=new Function('renderKeepsake',source.replace(/^import .*;\n/,'').replace(/\bexport /g,'')+'\nreturn {makeKeepsakeExport};')(()=>svg);
+ const files=await page.evaluate(async({svg,source,printSource,count})=>{
+  const printApi=new Function(printSource.replace(/\bexport /g,'')+'\nreturn {preparePhotoPrint};')();
+  const api=new Function('renderKeepsake','preparePhotoPrint',source.replace(/^[ \t]*import[ \t]+[\s\S]*?;[ \t]*(?:\r?\n|$)/gm,'').replace(/\bexport /g,'')+'\nreturn {makeKeepsakeExport};')(()=>svg,printApi.preparePhotoPrint);
   const artifact=await api.makeKeepsakeExport({photo:'data:image/jpeg;base64,/9j/2Q==',layout:count===1?'card':'photo_strip',cfg:{title:'Approved Print Fixture'}});
-  return Array.from(new Uint8Array(await artifact.blob.arrayBuffer()));
- },{svg,source:exportSource,count}));
+  return {jpeg:Array.from(new Uint8Array(await artifact.blob.arrayBuffer())),pdf:Array.from(new Uint8Array(await artifact.printPdf.blob.arrayBuffer()))};
+ },{svg,source:exportSource,printSource:photoPrintSource,count});
+ const jpeg=Buffer.from(files.jpeg),pdf=Buffer.from(files.pdf),text=pdf.toString('latin1');
+ assert.match(text,/^%PDF-1\.7\n/);assert.match(text,/\/MediaBox \[0 0 288 432\]/,'prepared PDF is exactly 4×6 inches');
+ assert.equal((text.match(/\/Type \/Page\b/g)||[]).length,1,'prepared PDF has one page');
+ const image=/4 0 obj\n[\s\S]*?\/Length (\d+) >>\nstream\n/.exec(text);assert(image,'prepared PDF contains the finished photo');
+ const start=image.index+image[0].length;assert.equal(Number(image[1]),jpeg.length);assert.deepEqual(pdf.subarray(start,start+jpeg.length),jpeg,'PDF embeds the unchanged approved JPEG');
+ assert.match(text.slice(start+jpeg.length),/stream\nq\n288 0 0 432 0 0 cm\n\/Photo Do\nQ\nendstream/,'photo fills all four PDF edges without webpage text');
+ const xref=Number(/startxref\n(\d+)\n%%EOF\n$/.exec(text)?.[1]);assert.equal(text.slice(xref,xref+4),'xref','binary JPEG data does not corrupt PDF offsets');
+ return {jpeg,pdf};
 }
 async function orderedOpenings(page,svg,count,test){
  const info=await page.evaluate(svg=>{
@@ -177,28 +197,39 @@ async function rehearsalCase(browser,engine,test){
     test.name==='custom-upload'?await assertUploadedArtworkEdges(bytes,count===1?'#234d62':'#653053',label+' '+count+' rehearsal JPEG'):null;
    const cfg=guestEventConfig(normalizeEventConfig(test.config)),svg=renderKeepsake({cfg,template:cfg.defaultTemplate,monogram:eventMonogram(cfg),photo:poses[0],poses,layout:count===1?'card':'photo_strip',stripMode:'single',filter:'none',id:'export-card'});
    const matchingStrips=test.preset&&count===4?await assertMatchingStripJPEG(bytes,label+' four-photo rehearsal JPEG'):null;
-   const openings=await orderedOpenings(page,svg,count,test),expected=await actualExport(page,svg,count);assert.deepEqual(bytes,expected,'actual rehearsal JPEG is byte-identical to the guest exporter with the selected event and each sample pose');
-   await writeFile(`${out}/${label}-${count}-actual.jpg`,bytes);await page.screenshot({path:`${out}/${label}-${count}-screen.png`});
+   const openings=await orderedOpenings(page,svg,count,test),expected=await actualExport(page,svg,count);assert.deepEqual(bytes,expected.jpeg,'actual rehearsal JPEG is byte-identical to the guest exporter with the selected event and each sample pose');
+   await writeFile(`${out}/${label}-${count}-actual.jpg`,bytes);await writeFile(`${out}/${label}-${count}-print.pdf`,expected.pdf);await page.screenshot({path:`${out}/${label}-${count}-screen.png`});
    const geometry=await printGeometry(page,source);await page.getByTestId('print-test-print').click();
-   assert.equal(await page.evaluate(()=>window.__rehearsalPrints),count===1?1:2,'each Print tap invokes the browser once');
-   assert((await page.getByTestId('print-test-status').textContent()).match(/does not confirm|not confirm|check.*paper|check.*sheet/i),'dialog closure is not reported as a physical print success');
+   const expectedShares=count===1?1:2;
+   await page.waitForFunction(expected=>window.__rehearsalSharedFiles.length===expected,expectedShares);
+   const handoff=await page.evaluate(()=>({shares:window.__rehearsalShares,prints:window.__rehearsalPrints,last:window.__rehearsalSharedFiles.at(-1)}));
+   assert.equal(handoff.shares,expectedShares,'each Print tap hands off exactly one prepared photo file');
+   assert.equal(handoff.prints,0,'printing never invokes HTML window.print');
+   assert.equal(handoff.last.type,'image/jpeg');assert.deepEqual(Buffer.from(handoff.last.bytes),bytes,'native print handoff uses the exact displayed approved JPEG');
+   const status=await page.getByTestId('print-test-status').textContent();
+   assert.match(status,/Choose Print in the sharing options/i,'the native file handoff explains the remaining printer step');
+   assert.doesNotMatch(status,/successfully printed|print(?:ing)? (?:complete|successful)/i,'share completion never claims a physical print succeeded');
    const checkPanel=page.locator('.ptPhysicalChecks');if(!await checkPanel.evaluate(element=>element.open))await checkPanel.locator('summary').click();
+   assert.match(await checkPanel.textContent(),/cannot confirm that a physical sheet printed/i,'physical-print confirmation is explicitly unavailable to the app');
    const checks=checkPanel.locator('input[type="checkbox"]');assert.equal(await checks.count(),3,'physical review stays a short checklist');
    for(let index=0;index<3;index++)await checks.nth(index).check();
    assert((await checkPanel.textContent()).includes('You marked this sample sheet checked.'),'the checklist attributes confirmation to the staff member');
    assert.deepEqual(await snapshot(page),before,'rehearsal printing leaves customer counters, settings, original photos and finished images byte-identical');
-   layouts[count]={openings,fullSheetArtwork,matchingStrips,printGeometry:geometry};
+   layouts[count]={openings,fullSheetArtwork,matchingStrips,printGeometry:geometry,exactPhotoFileHandoff:true,preparedPdf:{pages:1,widthPoints:288,heightPoints:432,unchangedJPEG:true}};
   }
   assert.notDeepEqual(layouts[1].openings.images,layouts[4].openings.images,'one-photo and four-photo layouts are visibly different');
   // Portrait uses the same complete image and accessible controls.
   await page.setViewportSize({width:768,height:1024});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'portrait iPad has no horizontal overflow');
   await page.getByTestId('print-test-preview').scrollIntoViewIfNeeded();const portrait=await page.getByTestId('print-test-preview').boundingBox();assert(portrait&&portrait.x>=0&&portrait.y>=0&&portrait.x+portrait.width<=768.1&&portrait.y+portrait.height<=1024.1,'portrait iPad can show the entire approved sheet');await page.screenshot({path:`${out}/${label}-portrait.png`});
+  const rehearsalDocumentId=await page.evaluate(()=>window.__rehearsalDocumentId);
   assert.equal(await page.getByTestId('staff-page-back').getAttribute('href'),scope.home,'Back keeps the same customer event');await page.getByTestId('staff-page-back').click();await page.waitForURL(origin+scope.home);await page.getByTestId('welcome-quick-photo').waitFor();await page.waitForFunction(()=>!document.querySelector('[data-testid="welcome-start-session"]')?.disabled);
   const afterBack=await snapshot(page),withoutBackupStatus=state=>({...state,storage:Object.fromEntries(Object.entries(state.storage).filter(([key])=>key!==backupStatusKey(eventId)))});
   assert.deepEqual(withoutBackupStatus(afterBack),withoutBackupStatus(before),'Back resumes normal backup status while preserving customer settings, counters and every archived byte');
   assert.deepEqual(writes,[],'sample preparation and printer rehearsal never upload photos or update bookings');assert.deepEqual(externalRequests,[]);assert.deepEqual(errors,[]);
-  assert.deepEqual(await page.evaluate(()=>({shares:window.__rehearsalShares,cameras:window.__rehearsalCameras})),{shares:0,cameras:0});
-  results.push({engine,test:test.name,passed:true,layouts,exactGuestJPEG:true,oneSheetPerTap:true,customerDataUnchanged:true,sameEventBack:true,noBackendWrites:true});
+  const afterNavigation=await page.evaluate(()=>({documentId:window.__rehearsalDocumentId,shares:window.__rehearsalShares,cameras:window.__rehearsalCameras,prints:window.__rehearsalPrints}));
+  const sameDocument=afterNavigation.documentId===rehearsalDocumentId;
+  assert.deepEqual({shares:afterNavigation.shares,cameras:afterNavigation.cameras,prints:afterNavigation.prints},{shares:sameDocument?2:0,cameras:0,prints:0},'Back does not start any new share, camera or webpage print; fresh documents reset local counters');
+  results.push({engine,test:test.name,passed:true,layouts,exactGuestJPEG:true,oneFileHandoffPerTap:true,physicalPrinterUsed:false,customerDataUnchanged:true,sameEventBack:true,noBackendWrites:true});
  }catch(error){await page.screenshot({path:`${out}/${label}-failure.png`,fullPage:true}).catch(()=>{});results.push({engine,test:test.name,passed:false,error:error.message,writes,errors});throw error;}
  finally{await context.close();}
 }

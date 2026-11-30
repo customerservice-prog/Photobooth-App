@@ -57,19 +57,35 @@ export default function GuestReadyPreview({photo,poses=[],sessionShots,cfg:store
  useEffect(()=>{
   // Keep the capture on screen while preparing/sharing, or until an export or
   // archive failure has been recovered. Staff may need the original photos.
-  const active=Boolean(!prepared||exportError||busy||sharing||staffPrompt||retryPrompt||prepared&&onArchive&&!archived&&!recoverySaved);
+  const active=Boolean(!prepared||exportError||busy||sharing||staffPrompt||retryPrompt||printRequested||prepared&&onArchive&&!archived&&!recoverySaved);
   onSessionActive?.(active);
   return()=>onSessionActive?.(false);
- },[Boolean(prepared),exportError,busy,sharing,staffPrompt,retryPrompt,archived,recoverySaved,onArchive,onSessionActive]);
+ },[Boolean(prepared),exportError,busy,sharing,staffPrompt,retryPrompt,printRequested,archived,recoverySaved,onArchive,onSessionActive]);
  function printNow(){
   if(!printAllowed||actionGuard.current)return;
   actionGuard.current=true;
   try{
-   const result=onPrint?.();
-   if(result===false||result==null){setStatus('The iPad could not open printing. Ask staff to check the Canon. Your photo is still here.');return;}
+   const result=onPrint?.(prepared);
+   if(result===false||result==null){setStatus('Printing could not open. Your photo is still here. Check the message above or ask staff for help.');actionGuard.current=false;return;}
    setPrintRequested(true);
-   setStatus('Select the Canon printer and 4×6 paper. If no photo prints, tap Retry print.');
-  }finally{actionGuard.current=false;}
+   setStatus(result.method==='photo-share'
+    ?'Choose Print in the sharing options, then Canon SELPHY and Postcard / 4×6 paper. Use one copy and borderless if offered.'
+    :'Your 4×6 print file opened in a new tab. Use its Print button, choose Canon SELPHY and Postcard / 4×6 paper, then return here.');
+   if(result.completion){
+    setNativeBusy(true);
+    result.completion.then(()=>{
+     if(result.method==='photo-share')setStatus('Photo options closed. Check the Canon for your sheet. If no sheet printed, tap Retry print.');
+    }).catch(failure=>{
+     if(failure.printCreditRestored){
+      setPrintRequested(false);
+      setStatus(failure.name==='AbortError'?'Printing canceled. No print was used. Your photo is ready to try again.':'Printing did not open. No print was used. Try again or use Send → Save photo.');
+     }else setStatus(failure.message||'Ask staff to review this print request. Your photo is still here.');
+    }).finally(()=>{actionGuard.current=false;setNativeBusy(false);});
+   }else actionGuard.current=false;
+  }catch(failure){
+   if(failure.printCreditRestored===false)setPrintRequested(true);
+   setStatus(failure.message||'The photo print could not open.');actionGuard.current=false;setNativeBusy(false);
+  }
  }
  function retryPrint(){
   if(!printRequested||busy||actionGuard.current||retryPrompt)return;

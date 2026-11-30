@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeKeepsakeExport} from '../app/lib/keepsake-export.mjs';
+import sharp from 'sharp';
+
+// Canvas exports are actual JPEGs; print-file preparation also checks their
+// dimensions and embeds these exact bytes in the 4×6 PDF.
+const jpeg=await sharp({create:{width:1200,height:1800,channels:3,background:'#3c627c'}}).jpeg().toBuffer();
 
 const input={photo:'data:image/jpeg;base64,/9j/2Q==',cfg:{type:'other',title:'Zoë & 欢',date:'October 9, 2026',guestMode:'approved'},layout:'card',template:'champagne',filter:'none'};
 async function browserFixture(options,job){
  const saved=[],sources=[],created=[],revoked=[],serialized=[],drawn=[],timers=[];
  const replace=(target,key,value)=>{saved.push({target,key,descriptor:Object.getOwnPropertyDescriptor(target,key)});Object.defineProperty(target,key,{configurable:true,writable:true,value});};
- const canvas={width:0,height:0,getContext:()=>({fillRect(){},drawImage:image=>drawn.push(image.src)}),toBlob:callback=>callback(new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'}))};
+ const canvas={width:0,height:0,getContext:()=>({fillRect(){},drawImage:image=>drawn.push(image.src)}),toBlob:callback=>callback(new Blob([jpeg],{type:'image/jpeg'}))};
  class Image{
   set src(value){this.value=value;sources.push(value);if(!value||options.hang)return;queueMicrotask(()=>{if(value.startsWith('blob:')&&options.failBlob||value.startsWith('data:image/svg+xml')&&options.failData)this.onerror?.();else this.onload?.();});}
   get src(){return this.value;}
@@ -39,7 +44,8 @@ test('a Blob image load error retries the identical SVG bytes locally and preser
   assert.deepEqual(decoded,Buffer.from(await state.created[0].arrayBuffer()));
   assert.match(decoded.toString('utf8'),/Zoë &amp; 欢/);assert(decoded.toString('utf8').includes(input.photo));
   assert.equal(state.serialized.filter(blob=>blob.type.startsWith('image/svg+xml')).length,0);assert.deepEqual(state.drawn,[state.sources[1]]);
-  assert.deepEqual(new Uint8Array(await artifact.blob.arrayBuffer()),new Uint8Array([255,216,255,217]));
+  assert.deepEqual(new Uint8Array(await artifact.blob.arrayBuffer()),new Uint8Array(jpeg));
+  assert.equal(artifact.printPdf.blob.type,'application/pdf');
   assert.equal(artifact.width,1200);assert.equal(artifact.height,1800);assert.deepEqual(state.revoked,['blob:fixture-svg']);
   assert.equal(state.canvas.width,0);assert.equal(state.canvas.height,0);
  });

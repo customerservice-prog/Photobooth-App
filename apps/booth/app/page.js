@@ -9,7 +9,7 @@ import {runPhotoSequence,takeFreshPhoto,waitForPose} from './lib/photo-sequence.
 import {playPhotoCue,preparePhotoAudio,speakCue,stopTalking} from './lib/photo-voice.mjs';
 import {normalizeGuestPause,waitForGuestReady} from './lib/guest-pause.mjs';
 import {normalizeEventConfig} from './lib/event-config.mjs';
-import {normalizePrintPackage,printsRemaining,canPrint} from './lib/print-package.mjs';
+import {normalizePrintPackage,printsRemaining} from './lib/print-package.mjs';
 import {composePhotoStrip} from './lib/photo-strip.mjs';
 import {workspace,readEventDraft,saveEventDraft,usage,ownPrintUsage,readyForEvent} from './lib/event-workspace.mjs';
 import {savePose,saveCapture,saveKeepsake,archiveCount,recentCaptures,openArchive,capturePoses,importLegacyCaptures} from './lib/event-photo-archive.mjs';
@@ -17,7 +17,8 @@ import {createScreenAwakeController,readScreenAwakeSetting,saveScreenAwakeSettin
 import {activeEventDestination} from './lib/active-event.mjs';
 import {eventHome,withReturnTo} from './lib/staff-navigation.mjs';
 import {backupEnabled,saveBackupToken,syncEventPhotos} from './lib/backup-sync.mjs';
-import {logPrintRequest,markPrintOutcome,recoverPrintRequests} from './lib/print-ledger.mjs';
+import {markPrintOutcome,recoverPrintRequests} from './lib/print-ledger.mjs';
+import {requestPhotoPrint} from './lib/photo-print-request.mjs';
 import './event-prep/preparation.css';
 const RESET_MS=90000;
 const defaultCfg={title:'Our Celebration',subtitle:'Friendly Photo Booth',date:new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}),type:'other',printPackage:normalizePrintPackage()};
@@ -195,25 +196,39 @@ export default function Booth(){
   function retake(){setPhoto(null);begin(sessionShots)}
   function finish(){setStep('thanks')}
   useEffect(()=>{if(step!=='thanks')return;const thankTimer=setTimeout(reset,4500);return()=>clearTimeout(thankTimer);},[step]);
-  function reset(){latestPrintRequest.current=null;printCleanup.current();setPreviewActive(false);captureAbort.current?.abort();captureAbort.current=null;stopTalking();startGuard.current=false;setStarting(false);run.current++;stopCamera();setPhoto(null);setPoses([]);setError('');setPrinting(false);setFilter('original');setTemplate(cfg.defaultTemplate||'ivory');setCapture({phase:'ready',current:1,total:4,completed:0,shots:[]});setSessionShots(4);setEditing(false);captureId.current=null;setStep('welcome')}
-  function requestPrint(){
-    if(printGuard.current||printing)return false;printGuard.current=true;
-    try{recoverPrintRequests(localStorage,scope);const settings=normalizePrintPackage(cfg.printPackage),used=usage(localStorage,scope);if(!canPrint(settings,used,false)){setError(printsRemaining(settings,used)<=0?'The event print allowance has been reached. Digital delivery is still available.':'Printing is disabled for this event.');return false;}
-      // The original October booth and its admin transfer contribute to one
-      // allowance, but each increments only its own already-existing counter.
-      const ownUsed=ownPrintUsage(localStorage,scope);
-      localStorage.setItem(PRINT_USAGE,String(ownUsed+1));setPrintsUsed(used+1);
-      if(scope.demo){
-        // Demo prints are physical rehearsal sheets, but NEVER count against
-        // a customer's paid event allowance. Restore the demo usage immediately.
-        localStorage.setItem(PRINT_USAGE,String(ownUsed));setPrintsUsed(used);
-        if(!print())return false;
-        return 'demo';
-      }
-      if(!print()){localStorage.setItem(PRINT_USAGE,String(ownUsed));setPrintsUsed(used);return false;}try{latestPrintRequest.current=logPrintRequest(localStorage,scope).id;}catch{latestPrintRequest.current=null;setError('Print opened, but the request could not be recorded. Staff should verify the print count.');}return true;
-    }catch(e){setError(e.message||'Print counter could not be saved. No print was sent.');return false;}finally{printGuard.current=false;}
+  function reset(){latestPrintRequest.current=null;printCleanup.current();printGuard.current=false;setPreviewActive(false);captureAbort.current?.abort();captureAbort.current=null;stopTalking();startGuard.current=false;setStarting(false);run.current++;stopCamera();setPhoto(null);setPoses([]);setError('');setPrinting(false);setFilter('original');setTemplate(cfg.defaultTemplate||'ivory');setCapture({phase:'ready',current:1,total:4,completed:0,shots:[]});setSessionShots(4);setEditing(false);captureId.current=null;setStep('welcome')}
+  function requestPrint(artifact){
+    if(printGuard.current||printing)return false;
+    printGuard.current=true;clearTimeout(timer.current);setPrinting(true);
+    let active=true;
+    const refreshUsage=()=>{
+      try{setPrintsUsed(usage(localStorage,scope));}
+      catch{setError('The print count could not be refreshed. Staff should check this request before another print.');}
+    };
+    try{
+      // The actual photo file leaves the app here, synchronously on the tap.
+      // The transaction keeps failed/canceled handoffs out of the allowance.
+      const handoff=requestPhotoPrint({artifact,scope,settings:normalizePrintPackage(cfg.printPackage),storage:localStorage});
+      latestPrintRequest.current=handoff.id;
+      refreshUsage();
+      const release=()=>{
+        if(!active)return;
+        printGuard.current=false;setPrinting(false);refreshUsage();
+      };
+      printCleanup.current=()=>{active=false;handoff.close?.();};
+      const completion=handoff.completion.then(value=>{release();return value;},failure=>{
+        if(failure.printCreditRestored&&latestPrintRequest.current===handoff.id)latestPrintRequest.current=null;
+        release();throw failure;
+      });
+      return {...handoff,completion};
+    }catch(failure){
+      printGuard.current=false;setPrinting(false);
+      if(failure.printCreditRestored===false)latestPrintRequest.current=failure.printRequestId;
+      refreshUsage();
+      setError(failure.message||'The photo print could not open. Your photo is still saved.');
+      throw failure;
+    }
   }
-  function print(){if(printing)return false;clearTimeout(timer.current);setPrinting(true);let fallback;const release=()=>{clearTimeout(fallback);removeEventListener('afterprint',release);setPrinting(false);printCleanup.current=()=>{};};printCleanup.current=release;addEventListener('afterprint',release);fallback=setTimeout(release,20000);try{window.print();return true;}catch{release();setError('Print options could not open. Please try again.');return false;}}
   function resolveLatestPrint(outcome){
      if(scope.demo){printCleanup.current();return true;}
      const id=latestPrintRequest.current;
@@ -223,7 +238,14 @@ export default function Booth(){
      return ok;
    }
    function reviewPrint(id,outcome){
-    try{markPrintOutcome(localStorage,scope,id,outcome);setPrintsUsed(usage(localStorage,scope));return true;}
+    try{
+      // An interrupted automatic refund may have recovered on the latest
+      // counter read. Staff may acknowledge that same failure without crediting
+      // it twice; a physically confirmed request is never treated as failed.
+      const existing=recoverPrintRequests(localStorage,scope).find(entry=>entry.id===id);
+      if(!(outcome==='failed'&&existing?.status==='failed'))markPrintOutcome(localStorage,scope,id,outcome);
+      setPrintsUsed(usage(localStorage,scope));return true;
+    }
     catch(e){setError(e.message||'Print request could not be updated.');return false;}
   }
   function testSpeaker(){preparePhotoAudio().then(()=>setVoiceStatus('playing')).catch(()=>setVoiceStatus('blocked'));}

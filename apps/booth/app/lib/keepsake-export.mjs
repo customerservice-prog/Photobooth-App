@@ -1,4 +1,5 @@
 import {renderKeepsake} from './keepsake-designs.mjs';
+import {preparePhotoPrint} from './photo-print.mjs';
 export const EXPORT_WIDTH=1200,EXPORT_HEIGHT=1800,MAX_EXPORT_BYTES=2*1024*1024;
 export const exportKey=input=>JSON.stringify([input.photo,input.cfg,input.monogram,input.template,input.filter,input.layout||'card',input.stripMode,input.poses]);
 export function filename(title){return (String(title||'event').normalize('NFKD').replace(/[^a-z0-9]+/gi,'-').replace(/^-|-$/g,'').slice(0,70)||'event')+'-keepsake.jpg';}
@@ -36,7 +37,9 @@ export async function makeKeepsakeExport(input){
   if(blob.size>MAX_EXPORT_BYTES)throw new Error('This keepsake is too large to send. Please print it or use a simpler design.');
   const outputName=input.layout==='photo_strip'?filename(input.cfg?.title).replace('-keepsake.jpg','-photo-strip.jpg'):filename(input.cfg?.title);
   const file=new File([blob],outputName,{type:'image/jpeg'});
-  return {key,file,blob,dataUrl:await dataUrl(blob),width:EXPORT_WIDTH,height:EXPORT_HEIGHT};
+  // Prepare the photo and its exact-size PDF before the guest taps Print.
+  // Native sharing must start on that tap, without awaiting a render or fetch.
+  return await preparePhotoPrint({key,file,blob,dataUrl:await dataUrl(blob),width:EXPORT_WIDTH,height:EXPORT_HEIGHT});
  }finally{URL.revokeObjectURL(url);canvas.width=0;canvas.height=0;}
 }
 // Called directly from a tap with a pre-built File; do not await rendering before navigator.share.

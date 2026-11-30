@@ -1,7 +1,8 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import StaffPageNav from '../components/StaffPageNav';
-import {makeKeepsakeExport} from '../lib/keepsake-export.mjs';
+import {makeKeepsakeExport,downloadPrepared} from '../lib/keepsake-export.mjs';
+import {openPhotoPrint} from '../lib/photo-print.mjs';
 import {readPrintRehearsal,rehearsalInputs,rehearsalSampleFamily} from '../lib/print-rehearsal.mjs';
 import {presetById} from '../lib/fpr-print-presets.mjs';
 import './print-test.css';
@@ -33,8 +34,9 @@ function loadSamplePoses(family,matchingStrips){
 const physicalChecks=['Canon SELPHY selected, 4×6 paper, borderless and one copy','The design fills the sheet with all photos visible','Name, colors and edges look correct'];
 
 export default function PrintTest(){
+ const printGuard=useRef(false);
  const [context,setContext]=useState(null),[artifacts,setArtifacts]=useState(null),[choice,setChoice]=useState('one');
- const [error,setError]=useState(''),[message,setMessage]=useState(''),[checks,setChecks]=useState({}),[retry,setRetry]=useState(0),[imageReady,setImageReady]=useState(''),[sheetReady,setSheetReady]=useState('');
+ const [error,setError]=useState(''),[message,setMessage]=useState(''),[checks,setChecks]=useState({}),[retry,setRetry]=useState(0),[imageReady,setImageReady]=useState(''),[sheetReady,setSheetReady]=useState(''),[printing,setPrinting]=useState(false);
  useEffect(()=>{
   let alive=true;setError('');setArtifacts(null);setImageReady('');setSheetReady('');
   async function prepare(){
@@ -50,16 +52,25 @@ export default function PrintTest(){
    }catch(failure){if(alive)setError(failure.message||'The test print could not be prepared.');}
   }
   void prepare();
-  const after=()=>{if(alive)setMessage('Print options closed. Check the sheet on the Canon below.');};
-  window.addEventListener('afterprint',after);
-  return()=>{alive=false;window.removeEventListener('afterprint',after);};
+  return()=>{alive=false;};
  },[retry]);
- const cfg=context?.cfg,selected=artifacts?.[choice],preset=cfg&&presetById(cfg.defaultTemplate),ready=selected&&imageReady===selected.key&&sheetReady===selected.key;
+ const cfg=context?.cfg,selected=artifacts?.[choice],preset=cfg&&presetById(cfg.defaultTemplate),ready=selected&&imageReady===selected.key&&sheetReady===selected.key&&!printing;
  const matchingStrips=Boolean(preset||cfg?.defaultTemplate==='grad-gala'||cfg?.defaultTemplate==='custom'&&cfg.customDesign?.layouts?.four?.copies===2);
  function select(next){setChoice(next);setChecks({});setMessage('');}
  function print(){
-  if(!ready)return;setChecks({});setMessage('Select Canon SELPHY, 4×6 paper and one copy. Use borderless printing to fill the paper.');
-  try{window.print();}catch{setMessage('Print options could not open. Ask the attendant to check this iPad.');}
+  if(!ready||printGuard.current)return;printGuard.current=true;setChecks({});setPrinting(true);
+  try{
+   const handoff=openPhotoPrint(selected);
+   setMessage(handoff.method==='photo-share'
+    ?'Choose Print in the sharing options, then Canon SELPHY, Postcard / 4×6 paper and one copy. Use borderless if offered.'
+    :'The 4×6 test file opened in a new tab. Use its Print button, select Canon SELPHY and Postcard / 4×6 paper, then return here to check the sheet.');
+   handoff.completion.catch(failure=>setMessage(failure.name==='AbortError'?'Printing canceled. You can try this sample again.':failure.message||'Printing could not open. Try again.')).finally(()=>{printGuard.current=false;setPrinting(false);});
+  }catch(failure){printGuard.current=false;setPrinting(false);setMessage(failure.message||'Printing could not open. Ask the attendant to check this iPad.');}
+ }
+ function saveSample(){
+  if(!ready)return;
+  try{downloadPrepared(selected);setMessage('Sample photo saved to Downloads. Open it in Photos or Files, then choose Share → Print and select Canon SELPHY.');}
+  catch(failure){setMessage(failure.message||'The sample photo could not be saved.');}
  }
  const chooseHref=context?.scope?.imported?'/staff/start?event='+encodeURIComponent(context.scope.id):'/staff/start';
  return <main className="booth printRehearsal" data-testid="print-test-page">
@@ -70,9 +81,10 @@ export default function PrintTest(){
     {cfg&&<div className="ptEvent" data-testid="print-test-event"><strong>{cfg.title}</strong><span>{cfg.date}</span><small>{preset?preset.name+' artwork':cfg.defaultTemplate==='custom'?'Your approved custom artwork':'Your saved event artwork'}</small></div>}
     {cfg&&<>
      <div className="ptChoices" role="group" aria-label="Choose the test photo layout">
-      {[['one','1 Photo','One large picture'],['four','4 Photos',matchingStrips?'4 poses · two matching strips':'Four different photos']].map(([value,label,note])=><button type="button" key={value} data-testid={'print-test-'+value} aria-pressed={choice===value} onClick={()=>select(value)}><span className={'ptChoiceIcon ptChoiceIcon-'+value+(value==='four'&&!matchingStrips?' ptChoiceIcon-four-grid':'')} aria-hidden="true">{Array.from({length:value==='one'?1:matchingStrips?8:4},(_,i)=><i key={i}/>)}</span><strong>{label}</strong><small>{note}</small></button>)}
+      {[['one','1 Photo','One large picture'],['four','4 Photos',matchingStrips?'4 poses · two matching strips':'Four different photos']].map(([value,label,note])=><button type="button" key={value} disabled={printing} data-testid={'print-test-'+value} aria-pressed={choice===value} onClick={()=>select(value)}><span className={'ptChoiceIcon ptChoiceIcon-'+value+(value==='four'&&!matchingStrips?' ptChoiceIcon-four-grid':'')} aria-hidden="true">{Array.from({length:value==='one'?1:matchingStrips?8:4},(_,i)=><i key={i}/>)}</span><strong>{label}</strong><small>{note}</small></button>)}
      </div>
      <button className="ptPrintButton" type="button" data-testid="print-test-print" disabled={!ready} onClick={print}>Print one {choice==='one'?'1-photo':'4-photo'} test sheet</button>
+     <p className="ptAssurance">On iPad, choose Print from the photo’s sharing options. If Print is missing, <button className="ptSaveSample" type="button" data-testid="print-test-save" disabled={!ready} onClick={saveSample}>save the sample photo</button> and print it from Photos or Files.</p>
      <p className="ptAssurance">{choice==='four'&&matchingStrips?'Four different poses repeat on two matching 2×6 strips, together on one 4×6 sheet. ':''}Sample photos only. This does not use the customer’s print allowance or save test photos to their gallery.</p>
     </>}
     {!context&&!error&&<p role="status">Opening your event…</p>}
